@@ -24,7 +24,7 @@ import numpy as np
 from PIL import Image
 import trimesh
 from scipy.spatial import cKDTree
-from scipy.ndimage import binary_dilation, uniform_filter
+from scipy.ndimage import distance_transform_edt
 
 try:
     import fast_simplification as fs
@@ -255,7 +255,7 @@ def decimate_and_unwrap_python(orig_mesh, target_faces):
     chart_opts = xatlas.ChartOptions()
     pack_opts  = xatlas.PackOptions()
     pack_opts.rotate_charts = False  # keep islands axis-aligned, no arbitrary rotations
-    pack_opts.padding = 2            # 2-texel gutter to avoid bleed at seams
+    pack_opts.padding = 4            # 4-texel gutter to avoid bleed at seams
     atlas.generate(chart_opts, pack_opts)
 
     # get_mesh returns (vmapping_flat, indices_Nx3, uvs_Nx2) — all normalized [0,1]
@@ -289,23 +289,20 @@ def _sample_barycentric(pts_u, pts_v, uv0, uv1, uv2):
     return r, s, t
 
 
-def _dilate_seams(img, mask, iterations=8):
-    result       = img.copy().astype(np.float32)
-    current_mask = mask.copy()
-    for _ in range(iterations):
-        dilated = binary_dilation(current_mask)
-        new_px  = dilated & ~current_mask
-        if not np.any(new_px):
-            break
-        for c in range(3):
-            blurred = uniform_filter(result[:, :, c], size=3)
-            result[:, :, c] = np.where(new_px, blurred, result[:, :, c])
-        current_mask = dilated
+def _dilate_seams(img, mask, iterations=64):
+    """Fill every unfilled texel with the colour of its nearest filled neighbour."""
+    from scipy.ndimage import distance_transform_edt
+    result = img.copy().astype(np.float32)
+    if mask.all():
+        return result.astype(np.uint8)
+    # For each unfilled pixel, find nearest filled pixel and copy its colour
+    _, nearest = distance_transform_edt(~mask, return_indices=True)
+    result[~mask] = result[nearest[0][~mask], nearest[1][~mask]]
     return result.astype(np.uint8)
 
 
 def bake(exp_orig_mesh, exp_uvs, uv_mesh, new_uvs, texture_path,
-         tex_size=2048, batch_size=50_000, dilate_iterations=8):
+         tex_size=2048, batch_size=50_000, dilate_iterations=64):
     log(3, f"Baking texture {tex_size}×{tex_size} …")
 
     tex_w, tex_h = tex_size, tex_size
@@ -489,8 +486,8 @@ def main():
                         help="Target face count for optimised mesh (default 2500)")
     parser.add_argument("--tex-size",     type=int, default=2048,
                         help="Baked texture resolution in pixels (default 2048)")
-    parser.add_argument("--dilate-iters", type=int, default=8,
-                        help="UV-seam dilation iterations (default 8; 0 disables)")
+    parser.add_argument("--dilate-iters", type=int, default=64,
+                        help="UV-seam dilation iterations (default 64; 0 disables)")
     parser.add_argument("--obj",     default=ORIGINAL_OBJ,
                         help=f"Input OBJ path (default: assets/original.obj)")
     parser.add_argument("--texture", default=None,
